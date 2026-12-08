@@ -29,7 +29,19 @@ export async function getToken(settings: Settings) {
     headers: { "X-Access-Code": settings.accessCode },
   });
   if (res.status === 503) throw new Error("Voice isn't set up on the Worker yet (Azure key and region missing).");
-  if (!res.ok) throw new Error(`Couldn't get a voice token (error ${res.status}).`);
+  if (!res.ok) {
+    // The Worker passes on Azure's own status code; turn it into a hint the learner can act on.
+    const azure = await res.json().then((b) => b?.status as number | undefined, () => undefined);
+    const hint: Record<number, string> = {
+      401: "Azure rejected the key or region. Check AZURE_SPEECH_KEY and AZURE_SPEECH_REGION in Cloudflare.",
+      403: "Azure refused access. The Azure subscription may be disabled (free trial ended): upgrade it to pay-as-you-go in the Azure portal.",
+      404: "Azure doesn't recognise the region. Check AZURE_SPEECH_REGION (e.g. australiaeast).",
+      429: "Azure's free monthly limit is used up. It resets next month.",
+    };
+    throw new Error(
+      azure ? `Couldn't get a voice token (Azure error ${azure}). ${hint[azure] ?? ""}`.trim() : `Couldn't get a voice token (error ${res.status}).`,
+    );
+  }
   const data = await res.json();
   token = { value: data.token, region: data.region, until: Date.now() + (data.expiresInSeconds ?? 540) * 1000 };
   return token;
